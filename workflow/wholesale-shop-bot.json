@@ -1,0 +1,1247 @@
+{
+  "name": "Wholesale Shop - Telegram Bot",
+  "nodes": [
+    {
+      "parameters": {
+        "jsCode": "// يفهم الكلام العادي (جيب تقرير الشهر ده / بعنا 2 قنلات ب 30 الف) والصيغة القديمة بعلامة |\nconst clean = (s) => String(s ?? '').trim().replace(/[ـ\\u064B-\\u0652]/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').toLowerCase();\nconst set = (s) => new Set(s.split(' '));\nconst LEAD = set('جيب جيبي جيبو هات اديني ادينا وريني ورينا ارسل رسل اعمل طلع ممكن داير دايره عايز عاوز لو سمحت من فضلك عليك الله يا اخي طيب والله هسه الان اعرف اشوف لي لينا سجل اكتب');\nconst SALE = set('بيع بيعه البيع sale بعت بعنا باع باعو اتباع اتباعت انباع انباعت');\nconst IN = set('وارد الوارد وصل وصلت وصلنا وصلتنا جانا جات جاتنا استلمنا استلمت اشترينا اضافه زياده');\nconst OUT = set('صرف اخرج طلعنا stockout');\nconst SPEND = set('مصروف المصروف مصروفات المصروفات منصرف منصرفات صرفنا صرفت دفعنا دفعت شال شالت سحب سحبت سحبنا');\nconst REV = set('ايراد الايراد ايرادات الايرادات دخل الدخل دخلنا');\nconst REPORT = set('تقرير التقرير تقارير التقارير ملخص الملخص report');\nconst STOCK = set('رصيد الرصيد مخزون المخزون باقي الباقي فاضل متبقي المتبقي عندنا اصناف الاصناف بضاعه البضاعه');\nconst TODAY = set('الليله الليلادي اليوم النهارده يوم بتاريخ تاريخ');\nconst YESTERDAY = set('امس امبارح مبارح');\nconst PAST = set('الفات الفايت الماضي السابق المضي');\nconst UNITS = { 'قطعه': 'قطعة', 'قطع': 'قطعة', 'حبه': 'قطعة', 'حبات': 'قطعة', 'دسته': 'دستة', 'دست': 'دستة', 'دستات': 'دستة' };\nconst PER = set('الواحده للواحده الوحده للوحده القطعه للقطعه الحبه للحبه الدسته للدسته');\nconst SKIP = set('ب بي بسعر سعر بمبلغ مبلغ عدد من في لي ل x × = و');\nconst WORDS = { 'نص': 0.5, 'نصف': 0.5, 'واحد': 1, 'واحده': 1, 'اتنين': 2, 'اثنين': 2, 'تلاته': 3, 'ثلاثه': 3, 'اربعه': 4, 'خمسه': 5, 'سته': 6, 'سبعه': 7, 'تمانيه': 8, 'تمنيه': 8, 'ثمانيه': 8, 'تسعه': 9, 'عشره': 10, 'حداشر': 11, 'اتناشر': 12, 'اطناشر': 12, 'عشرين': 20, 'تلاتين': 30, 'خمسين': 50, 'ميه': 100 };\nconst MONTHS = ['يناير', 'فبراير', 'مارس', 'ابريل', 'مايو', 'يونيو', 'يوليو', 'اغسطس', 'سبتمبر', 'اكتوبر', 'نوفمبر', 'ديسمبر'];\nconst isDate = (t) => /^\\d{1,2}[/-]\\d{1,2}([/-]\\d{4})?$/.test(t) || /^\\d{4}-\\d{1,2}-\\d{1,2}$/.test(t);\nconst num = (v) => {\n  let s = String(v ?? '').replace(/[$]|دولار|باوند|جنيه/g, '').trim();\n  if (/^\\d{1,3}(,\\d{3})+(\\.\\d+)?$/.test(s)) s = s.replace(/,/g, '');\n  return s === '' ? NaN : Number(s);\n};\nconst good = (n) => Number.isFinite(n) && n > 0;\n\nconst update = $input.first().json;\nconst message = update.message ?? {};\nconst text = String(message.text ?? '').trim()\n  .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/٫/g, '.').replace(/٬/g, ',').replace(/ـ/g, '');\nconst piped = text.includes('|');\nconst q = { action: 'unknown', sku: '', name: '', role: '', period: 'daily', month: null, date: '', currency: 'دولار', note: '', amount: null, total: null, perUnit: false, unit: '', ask: '', valid: false };\n\n// ---- تجهيز الكلمات ----\nlet flat = text.replace(/\\|/g, ' ').replace(/[؟?!،:]+/g, ' ').replace(/\\.(?=\\s|$)/g, ' ')\n  .replace(/(\\d)\\s*(?=[ء-ي$])/g, '$1 ').replace(/([ء-ي$])(?=\\d)/g, '$1 ')\n  .replace(/دستتين/g, '2 دستة').replace(/قطعتين/g, '2 قطعة').replace(/حبتين/g, '2 قطعة');\nconst word = (t) => {\n  const c = clean(t);\n  if (Object.hasOwn(WORDS, c)) return String(WORDS[c]);\n  return c.startsWith('ب') && Object.hasOwn(WORDS, c.slice(1)) ? 'ب ' + WORDS[c.slice(1)] : t;\n};\nflat = flat.split(/\\s+/).filter(Boolean).map(word).join(' ')\n  .replace(/(\\d[\\d.,]*) (?:ألف|الف|آلاف|الاف|ألاف)(?=\\s|$)/g, (a, n) => (Number.isFinite(num(n)) ? String(num(n) * 1000) : a))\n  .replace(/(\\d[\\d.,]*) مليون(?=\\s|$)/g, (a, n) => (Number.isFinite(num(n)) ? String(num(n) * 1000000) : a));\nlet toks = flat.split(/\\s+/).filter(Boolean).map((o) => ({ o, c: clean(o) }));\nwhile (toks.length > 1 && LEAD.has(toks[0].c)) toks.shift();\nconst has = (s, list = toks) => list.some((t) => s.has(t.c));\nconst first = toks[0]?.c ?? '';\nconst isNum = (t) => /^\\d[\\d.,]*$/.test(t.c);\nconst question = /[؟?]/.test(text) || toks.some((t) => ['كم', 'شنو', 'وين', 'قدر'].includes(t.c));\nconst numbers = toks.filter(isNum);\nconst pastWord = has(PAST);\nconst dateTok = toks.find((t) => isDate(t.c));\nq.date = dateTok ? dateTok.c : has(YESTERDAY) ? 'yesterday' : '';\n\n// يفصل العدد والمبلغ والوحدة والعملة عن اسم الصنف\nfunction details(list, verbs) {\n  const r = { nums: [], words: [], currency: '', unit: '', per: false, priced: false };\n  let marker = false;\n  for (const t of list) {\n    if (isNum(t)) { r.nums.push(num(t.c)); if (marker) r.priced = true; marker = false; continue; }\n    if (['ب', 'بي', 'بسعر', 'بمبلغ'].includes(t.c)) { marker = true; continue; }\n    if (t.c === '$' || t.c === 'دولار') { r.currency = 'دولار'; continue; }\n    if (t.c === 'باوند' || t.c === 'جنيه') { r.currency = 'باوند'; continue; }\n    if (PER.has(t.c)) { r.per = true; continue; }\n    if (UNITS[t.c]) { r.unit = UNITS[t.c]; continue; }\n    if (isDate(t.c) || TODAY.has(t.c) || YESTERDAY.has(t.c) || SKIP.has(t.c) || LEAD.has(t.c) || verbs.has(t.c)) continue;\n    r.words.push(t.o);\n  }\n  r.name = r.words.join(' ');\n  return r;\n}\nconst goods = (verbs) => {\n  const d = details(toks, verbs);\n  q.sku = d.name; q.unit = d.unit;\n  return d;\n};\n\nconst firstField = clean(text.split('|')[0]);\nif (piped && ['صنف', 'موظف', 'مدير'].includes(firstField)) {\n  const p = text.split('|').map((s) => s.trim());\n  while (p.length && p[p.length - 1] === '') p.pop();\n  q.sku = p[1] || ''; q.name = p[2] || '';\n  if (firstField === 'صنف') {\n    q.action = 'item_save';\n    const n = num(p[3]);\n    q.amount = good(n) ? n : null;\n    q.valid = !!q.sku && !!q.name && (p.length === 3 || (p.length === 4 && good(n)));\n  } else {\n    q.action = 'user_add';\n    q.role = firstField === 'مدير' ? 'مدير' : 'موظف';\n    q.sku = q.sku.replace(/\\D/g, '');\n    q.valid = /^\\d{4,15}$/.test(q.sku) && !!q.name;\n  }\n} else if (!toks.length) {\n  q.action = 'empty';\n} else if (/^\\/start/.test(first) || /^\\/help/.test(first) || (!numbers.length && /^(مساعده|ساعدني|اوامر|الاوامر|help|start)$/.test(first))) {\n  q.action = 'start'; q.valid = true;\n} else if (!numbers.length && /^(السلام|سلام|مرحبا|اهلا|صباح|مساء|هاي|hi|hello)$/.test(first)) {\n  q.action = 'hello'; q.valid = true;\n} else if (!numbers.length && /^(شكرا|تسلم|مشكور|تمام|كويس|اوكي|ok|thanks)$/.test(first)) {\n  q.action = 'thanks'; q.valid = true;\n} else if (/^(الغي|الغاء|الغ|تراجع|undo)$/.test(first)) {\n  q.action = 'undo'; q.valid = true;\n} else if (has(REPORT) || (!numbers.length && (has(REV) || has(SPEND) || toks.some((t) => /^(ال)?مبيعات$/.test(t.c)) || (question && has(SALE))))\n  || (question && (has(REV) || has(SPEND) || has(SALE)))) {\n  // ---- تقرير ----\n  q.action = 'report'; q.valid = true;\n  const named = toks.map((t) => MONTHS.indexOf(t.c.replace(/^(ل|ب)/, '')) + 1).find((n) => n > 0) || toks.map((t) => MONTHS.indexOf(t.c) + 1).find((n) => n > 0);\n  const at = toks.findIndex((t) => /^(ال)?شهر$/.test(t.c));\n  const after = at >= 0 && toks[at + 1] && isNum(toks[at + 1]) ? num(toks[at + 1].c) : null;\n  if (named) { q.period = 'month'; q.month = named; }\n  else if (after !== null) { q.period = 'month'; q.month = after; q.valid = Number.isInteger(after) && after >= 1 && after <= 12; }\n  else if (toks.some((t) => /شهر/.test(t.c))) q.period = pastWord ? 'last_month' : 'monthly';\n  else if (toks.some((t) => /سبوع/.test(t.c))) q.period = pastWord ? 'last_week' : 'weekly';\n  else if (q.date) q.period = 'day';\n  else if (toks.some((t) => /^(كامل|كلو|كله|الكل|شامل|البدايه|السنه|سنوي)$/.test(t.c))) q.period = 'all';\n  else if (numbers.length) q.valid = false;\n} else if (question) {\n  if (has(STOCK)) { q.action = 'stock_check'; q.sku = details(toks.filter((t) => !['كم', 'شنو', 'وين', 'قدر'].includes(t.c)), STOCK).name; q.valid = true; }\n} else if (has(SALE)) {\n  // ---- بيع ----\n  q.action = 'sale';\n  const d = goods(SALE);\n  q.currency = d.currency || 'باوند'; q.perUnit = d.per;\n  if (d.nums.length === 1 && d.priced) { q.ask = 'qty'; q.total = d.nums[0]; }\n  else if (d.nums.length <= 2) { q.amount = d.nums[0] ?? null; q.total = d.nums[1] ?? null; if (!d.nums.length) q.ask = 'qty'; }\n  else q.ask = 'many';\n  q.valid = !!q.sku && !q.ask && d.nums.every(good);\n} else if ((/^(ال)?(دولار|ريت|بدل|معامل|rate)$/.test(first) || /سعر (ال)?(صرف|دولار|بدل|ريت)/.test(toks.map((t) => t.c).join(' ')) || (/^(ال)?سعر$/.test(first) && toks.length === 2)) && numbers.length === 1) {\n  q.action = 'rate'; q.amount = num(numbers[0].c); q.valid = good(q.amount);\n} else if (/^(ال)?(دولار|ريت|بدل|معامل|rate)$/.test(first) || /^سعر (ال)?(صرف|دولار|بدل|ريت)/.test(toks.map((t) => t.c).join(' '))) {\n  q.action = 'rate';\n} else if (has(SPEND) || (first === 'صرف' && toks.some((t) => ['$', 'دولار', 'باوند', 'جنيه'].includes(t.c)))) {\n  q.action = 'expense';\n  const d = details(toks, new Set([...SPEND, 'صرف']));\n  q.amount = d.nums[0] ?? null; q.currency = d.currency || 'دولار'; q.note = [d.name, d.unit].filter(Boolean).join(' ');\n  q.valid = d.nums.length === 1 && good(q.amount) && !!q.note;\n} else if (has(REV)) {\n  q.action = 'revenue';\n  const d = details(toks, REV);\n  q.amount = d.nums[0] ?? null; q.currency = d.currency || 'دولار'; q.note = d.name;\n  q.valid = d.nums.length === 1 && good(q.amount) && q.currency === 'دولار';\n} else if (has(IN) || OUT.has(first)) {\n  q.action = has(IN) ? 'stock_in' : 'stock_out';\n  const d = goods(new Set([...IN, ...OUT]));\n  q.amount = d.nums[0] ?? null;\n  q.valid = !!q.sku && d.nums.length === 1 && good(q.amount) && !d.currency;\n} else if (/^(ال)?جرد$/.test(first)) {\n  q.action = 'count';\n  const d = goods(set('جرد الجرد'));\n  q.amount = d.nums[0] ?? null;\n  q.valid = !!q.sku && d.nums.length === 1 && q.amount >= 0;\n} else if (/^(سعر|السعر|تعديل)$/.test(first)) {\n  q.action = 'price_update';\n  const d = goods(set('سعر السعر تعديل'));\n  q.amount = d.nums[0] ?? null;\n  q.valid = !!q.sku && d.nums.length === 1 && good(q.amount) && d.currency !== 'دولار';\n} else if (has(STOCK)) {\n  q.action = 'stock_check'; q.sku = details(toks, STOCK).name; q.valid = !numbers.length;\n} else if (numbers.length === 2 && toks.some((t) => t.c === 'ب')) {\n  // بدون كلمة بيع: قنلات 2 ب 30000\n  q.action = 'sale';\n  const d = goods(new Set());\n  q.currency = d.currency || 'باوند'; q.perUnit = d.per; q.amount = d.nums[0]; q.total = d.nums[1];\n  q.valid = !!q.sku && d.nums.every(good);\n}\n\nconst from = message.from ?? {};\nreturn [{ json: {\n  updateId: update.update_id,\n  chatId: message.chat?.id,\n  userId: String(from.id ?? ''),\n  userName: [from.first_name, from.last_name].filter(Boolean).join(' ') || String(from.id ?? ''),\n  ...q\n} }];\n"
+      },
+      "id": "fb074735-c196-4ead-95ba-d138f18f60c4",
+      "name": "Parse Command",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "updates": [
+          "message"
+        ],
+        "additionalFields": {}
+      },
+      "id": "df83ee35-2694-4b5c-b8bc-fe8ed0383d80",
+      "name": "Telegram Incoming Message",
+      "type": "n8n-nodes-base.telegramTrigger",
+      "typeVersion": 1.5,
+      "position": [
+        0,
+        208
+      ],
+      "disabled": false
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "daysInterval": 1,
+              "field": "days",
+              "triggerAtHour": 21,
+              "triggerAtMinute": 15
+            },
+            {
+              "daysInterval": 1,
+              "field": "days",
+              "triggerAtHour": 21,
+              "triggerAtMinute": 40
+            }
+          ]
+        }
+      },
+      "id": "4ca8f29b-abcd-48c0-b849-459a3cb232d5",
+      "name": "Every Day 21:40",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        416
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "المستخدمين"
+        },
+        "options": {}
+      },
+      "id": "9aa59e91-a657-4fe4-81df-d3efa0cc4bf1",
+      "name": "Read Users",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        448,
+        304
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "الأصناف"
+        },
+        "options": {}
+      },
+      "id": "b20076a7-0db7-4773-bf8e-4caa5e6d2dab",
+      "name": "Read Items",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        672,
+        304
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "الحركات"
+        },
+        "options": {}
+      },
+      "id": "9414d3da-2c1c-42c8-9e68-c219b18fb7db",
+      "name": "Read Movements",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        896,
+        304
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const TZ = 'Africa/Khartoum';\nconst CUT_HOUR = 21, CUT_MINUTE = 40; // وقت قفل اليوم\nconst WEEKLY_DAY = 5; // 5 = الجمعة (1 = الاثنين)\nconst MANAGER = 'مدير';\nconst now = DateTime.now().setZone(TZ);\nconst NL = '\\n';\n\nconst rows = (node, key) => $(node).all().map((i) => i.json).filter((r) => String(r[key] ?? '').trim() !== '');\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst round = (n) => Math.round(n * 1000) / 1000;\nconst money = (n) => Math.round(n * 100) / 100;\nconst fmt = (n) => round(n).toLocaleString('en-US');\nconst code = (s) => String(s ?? '').trim().toUpperCase();\nconst nameKey = (s) => String(s ?? '').trim().replace(/ـ/g, '').replace(/[أإآ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/\\s+/g, ' ').replace(/^ال/, '').toLowerCase();\nconst day = (v) => {\n  const s = String(v ?? '').trim();\n  for (const f of ['yyyy-MM-dd', 'yyyy-MM-dd HH:mm:ss', 'yyyy-M-d', 'd/M/yyyy']) {\n    const d = DateTime.fromFormat(s, f, { zone: TZ });\n    if (d.isValid) return d;\n  }\n  return DateTime.invalid('unreadable');\n};\nconst iso = (d) => (d.isValid ? d.toFormat('yyyy-MM-dd') : '');\n\nconst users = rows('Read Users', 'رقم المستخدم').map((r) => ({ id: String(r['رقم المستخدم']).trim(), role: String(r['الصلاحية'] ?? '').trim() }));\nconst managers = users.filter((u) => u.role === MANAGER);\nconst items = new Map(rows('Read Items', 'الكود').map((r) => [code(r['الكود']), r]));\nconst moves = rows('Read Movements', 'الكود').map((r) => ({\n  op: String(r['رقم العملية'] ?? ''), at: day(r['التاريخ']), type: String(r['النوع'] ?? '').trim(),\n  sku: code(r['الكود']), qty: Number(r['الكمية']) || 0, total: Number(r['الإجمالي']) || 0,\n  cur: String(r['العملة'] ?? '').trim() || 'باوند', user: String(r['المستخدم'] ?? '')\n}));\nconst revenue = rows('Read Revenue', 'التاريخ').map((r) => ({ at: day(r['التاريخ']), amount: Number(r['المبلغ']) || 0, note: r['الملاحظات'] ?? '', rate: Number(r['سعر الصرف']) || 0, pounds: Number(r['المبيعات بالباوند']) || 0 }));\nconst expenses = rows('Read Expenses', 'المبلغ').map((r) => ({ op: String(r['رقم العملية'] ?? ''), at: day(r['التاريخ']), amount: Number(r['المبلغ']) || 0, cur: String(r['العملة'] ?? '').trim() || 'دولار', note: String(r['البيان'] ?? '').trim() }));\nconst sum = (arr, k) => arr.reduce((s, m) => s + m[k], 0);\nconst balance = (sku) => round(moves.filter((m) => m.sku === sku).reduce((s, m) => s + (m.type === 'وارد' || m.type === 'تسوية' ? m.qty : -m.qty), 0));\nconst label = (sku) => esc(items.get(sku)?.['الاسم'] || sku);\n// يلقى الصنف حتى لو الاسم مكتوب بصورة مختلفة: القنلات، فنلات، قطن، روب نوم\nconst words = (s) => nameKey(s).split(' ').map((w) => w.replace(/^ال(?=..)/, ''));\nconst bones = (s) => words(s).map((w) => w.replace(/(ات|ه)$/, '').replace(/[اويء]/g, '') || w).join(' ');\nfunction near(a, b) {\n  if (a.length < 3 || Math.abs(a.length - b.length) > 1) return false;\n  let i = 0, j = 0, miss = 0;\n  while (i < a.length && j < b.length) {\n    if (a[i] === b[j]) { i++; j++; continue; }\n    if (++miss > 1) return false;\n    if (a.length >= b.length) i++;\n    if (b.length >= a.length) j++;\n  }\n  return miss + (a.length - i) + (b.length - j) <= 1;\n}\nfunction findItem(raw) {\n  if (items.has(code(raw))) return code(raw);\n  if (!nameKey(raw)) return null;\n  const all = [...items].map(([c, r]) => [c, String(r['الاسم'] ?? '')]).filter(([, n]) => n);\n  const plain = words(raw).join(' '), b = bones(raw);\n  for (const test of [\n    (n) => words(n).join(' ') === plain,\n    (n) => bones(n) === b,\n    (n) => words(raw).every((w) => words(n).includes(w)),\n    (n) => b.split(' ').every((w) => bones(n).split(' ').includes(w)),\n    (n) => near(words(n).join(' '), plain) || near(bones(n), b)\n  ]) {\n    const hit = all.filter(([, n]) => test(n));\n    if (hit.length === 1) return hit[0][0];\n    if (hit.length > 1) return null;\n  }\n  return null;\n}\nconst unit = (sku) => { const u = items.get(sku)?.['الوحدة']; return u ? ' ' + esc(u) : ''; };\nfunction group(list, key, val) {\n  const m = new Map();\n  for (const x of list) m.set(key(x), (m.get(key(x)) ?? 0) + val(x));\n  return [...m].filter(([, v]) => round(v) !== 0).sort((a, b) => b[1] - a[1]);\n}\nconst moneyText = (list, k = 'amount') => group(list, (x) => x.cur, (x) => x[k]).map(([c, a]) => fmt(money(a)) + ' ' + esc(c)).join(' + ');\n\n// مبيعات يوم واحد بالباوند والدولار\nfunction daySales(date) {\n  const list = moves.filter((m) => m.type === 'بيع' && iso(m.at) === date);\n  return { list, pounds: money(sum(list.filter((m) => m.cur !== 'دولار'), 'total')), dollars: money(sum(list.filter((m) => m.cur === 'دولار'), 'total')) };\n}\nconst revenueOf = (date) => revenue.find((r) => iso(r.at) === date);\n// يوم فيه مبيعات ولم تتحول للدولار بعد، أو زادت بعد تحديد السعر\nfunction needsRate(date) {\n  const s = daySales(date), r = revenueOf(date);\n  if (!s.pounds && !s.dollars) return false;\n  if (!r) return true;\n  return r.rate > 0 && r.amount !== money(s.pounds / r.rate + s.dollars);\n}\nfunction salesLines(list) {\n  return group(list, (m) => m.sku, (m) => m.qty).slice(0, 15).map(([s, q]) => {\n    const paid = moneyText(list.filter((m) => m.sku === s), 'total');\n    return '• ' + label(s) + ': ' + fmt(q) + unit(s) + (paid ? ' = ' + paid : '');\n  });\n}\n\nconst cutOf = (d) => d.set({ hour: CUT_HOUR, minute: CUT_MINUTE, second: 0, millisecond: 0 });\nconst isEnd = { daily: () => true, weekly: (d) => d.weekday === WEEKLY_DAY, monthly: (d) => d.day === d.daysInMonth };\nfunction previousCut(kind, ref) {\n  for (let i = 1; i < 70; i++) {\n    const c = cutOf(ref.minus({ days: i }));\n    if (isEnd[kind](c)) return c;\n  }\n}\nfunction report(kind, start, end, heading) {\n  const firstDay = start.plus({ days: 1 }).startOf('day');\n  const byDay = (x) => x.at.isValid && x.at >= firstDay && x.at <= end;\n  const rev = revenue.filter(byDay);\n  const exp = expenses.filter(byDay);\n  const list = moves.filter((m) => m.at.isValid && m.at >= start && m.at < end);\n  const title = { daily: 'التقرير اليومي', weekly: 'التقرير الأسبوعي', monthly: 'التقرير الشهري', month: 'تقرير شهر ' + end.month, past: heading }[kind];\n  const last = iso(end), first = iso(firstDay);\n  const out = ['📊 <b>' + title + '</b>', first === last ? last : 'من ' + first + ' إلى ' + last, ''];\n  if (rev.length) {\n    out.push('💰 الإيراد: <b>' + fmt(money(sum(rev, 'amount'))) + ' دولار</b>');\n    if (first === last) { if (rev[0].rate) out.push('💱 سعر الصرف: ' + fmt(rev[0].rate) + ' باوند، والمبيعات ' + fmt(rev[0].pounds) + ' باوند'); }\n    else {\n      const best = [...rev].sort((a, b) => b.amount - a.amount)[0];\n      out.push('📅 أيام مسجلة: ' + rev.length + '، متوسط اليوم ' + fmt(Math.round(sum(rev, 'amount') / rev.length)) + ' دولار', '🏆 أعلى يوم: ' + iso(best.at) + ' = ' + fmt(best.amount) + ' دولار');\n    }\n  } else out.push('💰 الإيراد: غير مسجل.');\n  const pending = [...new Set(moves.filter((m) => m.type === 'بيع' && byDay(m)).map((m) => iso(m.at)))].filter(needsRate);\n  if (pending.length) out.push('⏳ مبيعات لم تتحول للدولار: ' + pending.slice(0, 5).map((d) => d + ' (' + fmt(daySales(d).pounds) + ' باوند)').join('، '), 'أرسل: سعر الصرف 6000');\n  if (exp.length) {\n    out.push('', '💸 المصروفات: <b>' + moneyText(exp) + '</b>');\n    const g = group(exp, (x) => x.note + '\\t' + x.cur, (x) => x.amount);\n    for (const [k, a] of g.slice(0, 10)) { const [n, c] = k.split('\\t'); out.push('• ' + esc(n) + ': ' + fmt(a) + ' ' + esc(c)); }\n    if (g.length > 10) out.push('... والباقي في الشيت');\n  }\n  const sold = salesLines(list.filter((m) => m.type === 'بيع'));\n  if (sold.length) out.push('', '🧾 <b>مبيعات الأصناف</b>', ...sold);\n  for (const [type, head] of [['وارد', '📥 <b>الوارد</b>'], ['صرف', '📤 <b>الصرف</b>']]) {\n    const g = group(list.filter((m) => m.type === type), (m) => m.sku, (m) => m.qty);\n    if (g.length) out.push('', head, ...g.slice(0, 15).map(([s, q]) => '• ' + label(s) + ': ' + fmt(q) + unit(s)));\n  }\n  const empty = [...items.keys()].filter((s) => balance(s) <= 0);\n  if (!['month', 'past'].includes(kind) && empty.length) out.push('', '⚠️ <b>أصناف انتهى رصيدها المسجل:</b> ' + empty.slice(0, 15).map(label).join('، '));\n  const bad = [...revenue, ...expenses, ...moves].filter((x) => !x.at.isValid).length;\n  if (bad) out.push('', '⚠️ ' + bad + ' صف تاريخه غير مقروء في الشيت ولم يُحسب.');\n  return out.join(NL);\n}\n\n// ---- التشغيل المجدول: تذكير 9:15 ثم تقرير 9:40 ----\nif (!$('Parse Command').isExecuted) {\n  const cut = cutOf(now);\n  if (now < cut.minus({ minutes: 5 })) {\n    const today = iso(now);\n    if (!needsRate(today)) return [];\n    const s = daySales(today);\n    const text = '⏰ مبيعات اليوم: <b>' + fmt(s.pounds) + ' باوند</b>' + (s.dollars ? ' + ' + fmt(s.dollars) + ' دولار' : '') + NL + 'أرسل سعر الصرف قبل تقرير 9:40، مثال:' + NL + 'سعر الصرف 6000';\n    return managers.map((u) => ({ json: { route: 'reply', chatId: u.id, reply: text } }));\n  }\n  const end = now < cut ? now : cut;\n  const kinds = ['daily', 'weekly', 'monthly'].filter((k) => isEnd[k](now));\n  return managers.flatMap((u) => kinds.map((k) => ({ json: { route: 'reply', chatId: u.id, reply: report(k, previousCut(k, now), end) } })));\n}\n\n// ---- أوامر تلغرام ----\nconst q = $('Parse Command').first().json;\nconst say = (reply, extra = {}) => [{ json: { route: 'reply', chatId: q.chatId, reply, ...extra } }];\nconst stamp = now.toFormat('yyyy-MM-dd HH:mm:ss');\nconst sample = esc([...items.values()].map((r) => r['الاسم']).filter(Boolean)[0] || 'قنلات');\nconst HELP = ['اكتب بكلامك العادي، مثلاً:', '', '<b>البيع:</b>', 'بعنا 2 ' + sample + ' ب 30000', 'بيع طرح 5 ب 20 دولار', 'الغاء (يلغي آخر عملية لك)', '', '<b>نهاية اليوم:</b>', 'سعر الصرف 6000', 'مصروف 15 دولار ترحيل', 'مصروف 100 باوند عشاء', 'ايراد 700 (بالدولار مباشرة)', '', '<b>البضاعة:</b>', 'وصل 10 ' + sample, 'صرف طرح 2', 'رصيد ' + sample, 'الاصناف', 'جرد ' + sample + ' 40', 'سعر ' + sample + ' 15000', 'صنف|S09|اسم الصنف|السعر', '', '<b>التقارير:</b>', 'تقرير اليوم، تقرير امبارح، تقرير 25/12', 'تقرير الاسبوع، تقرير الاسبوع الفات', 'تقرير الشهر، تقرير الشهر الفات، تقرير نوفمبر', 'تقرير كامل', '', '<b>المستخدمين:</b>', 'موظف|رقم المستخدم|الاسم', 'مدير|رقم المستخدم|الاسم'].join(NL);\n\nif (!users.length) {\n  if (q.action !== 'start') return say('أرسل /start أولاً لتسجيلك مديراً للبوت.');\n  return say('أهلاً بك 👋 تم تسجيلك مديراً برقم <code>' + esc(q.userId) + '</code>. ستصلك التقارير هنا الساعة 9:40 مساءً.' + NL + NL + HELP, { route: 'user', user: { id: q.userId, name: q.userName, role: MANAGER } });\n}\nconst me = users.find((u) => u.id === q.userId);\nif (!me) return say('⛔ غير مصرح لك باستخدام هذا البوت.' + NL + 'رقمك: <code>' + esc(q.userId) + '</code>' + NL + 'أرسله للمدير ليضيفك.');\nconst boss = me.role === MANAGER;\nif (q.action === 'start') return say('أهلاً بك في بوت المحل 👋' + NL + NL + HELP);\nif (q.action === 'hello') return say('أهلاً ' + esc(q.userName) + ' 👋 أرسل \"مساعدة\" لترى الأوامر.');\nif (q.action === 'thanks') return say('العفو 🌷');\nif (q.action === 'empty') return say('أفهم الرسائل المكتوبة فقط. أرسل \"مساعدة\" لترى الأوامر.');\nif (q.action === 'unknown') return say('ما فهمت الرسالة، ولم يُحفظ شيء.' + NL + NL + HELP);\n\nconst examples = { sale: 'بيع ' + sample + ' 2 ب 30000', rate: 'سعر الصرف 6000', user_add: 'موظف|123456789|أحمد', stock_in: 'وارد ' + sample + ' 10', stock_out: 'صرف طرح 2', price_update: 'سعر ' + sample + ' 15000', stock_check: 'رصيد ' + sample, count: 'جرد ' + sample + ' 40', item_save: 'صنف|S09|اسم الصنف|650', revenue: 'ايراد 700 (بالدولار)', expense: 'مصروف 15 دولار ترحيل', report: 'تقرير شهر 11' };\nif (q.ask === 'many') return say('❌ في الرسالة أكثر من عملية أو أرقام كثيرة، ولم يُحفظ شيء.' + NL + 'أرسل كل بيعة في رسالة، مثال: ' + examples.sale);\nif (q.ask === 'qty') return say('❓ كم العدد؟ لم يُحفظ شيء.' + NL + 'مثال: ' + examples.sale);\n// يوم العملية: اليوم، أو امبارح، أو تاريخ مكتوب\nconst when = (() => {\n  if (!q.date) return now;\n  if (q.date === 'yesterday') return now.minus({ days: 1 });\n  const p = q.date.split(/[/-]/).map(Number);\n  let d = p[0] > 31 ? DateTime.fromObject({ year: p[0], month: p[1], day: p[2] }, { zone: TZ }) : DateTime.fromObject({ year: p[2] || now.year, month: p[1], day: p[0] }, { zone: TZ });\n  if (d.isValid && d > now && !p[2]) d = d.minus({ years: 1 });\n  return d.set({ hour: 12 });\n})();\nif (!when.isValid || when.startOf('day') > now) return say('❌ التاريخ غير صحيح، ولم يُحفظ شيء. اكتبه يوم/شهر، مثال: 25/12');\nconst old = iso(when) !== iso(now);\nif (!q.valid) return say('❌ الصيغة غير صحيحة، ولم يُحفظ شيء.' + NL + 'مثال: ' + examples[q.action]);\nif (['price_update', 'item_save', 'report', 'count', 'rate', 'user_add'].includes(q.action) && !boss) return say('⛔ هذا الأمر للمدير فقط.');\n\nif (q.action === 'user_add') {\n  if (users.some((u) => u.id === q.sku)) return say('هذا الرقم مسجل من قبل. لتغيير صلاحيته عدّل ورقة المستخدمين.');\n  return say('✅ تمت إضافة ' + esc(q.name) + ' (' + q.role + ')', { route: 'user', user: { id: q.sku, name: q.name, role: q.role } });\n}\nif (q.action === 'report') {\n  if (q.period === 'month' || q.period === 'last_month') {\n    let m = q.period === 'month' ? DateTime.fromObject({ year: now.year, month: q.month, day: 1 }, { zone: TZ }) : now.startOf('month').minus({ months: 1 });\n    if (m > now) m = m.minus({ years: 1 });\n    const close = cutOf(m.endOf('month'));\n    return say(report('month', cutOf(m.minus({ days: 1 })), iso(m.startOf('month')) === iso(now.startOf('month')) ? now : close));\n  }\n  if (q.period === 'last_week') {\n    const end = previousCut('weekly', now);\n    return say(report('past', previousCut('weekly', end), end, 'تقرير الأسبوع الماضي'));\n  }\n  if (q.period === 'day' && old) return say(report('past', cutOf(when.minus({ days: 1 })), cutOf(when), 'تقرير يوم'));\n  if (q.period === 'all') {\n    const days = [...revenue, ...expenses, ...moves].filter((x) => x.at.isValid).map((x) => x.at.toMillis());\n    const from = days.length ? DateTime.fromMillis(Math.min(...days), { zone: TZ }) : now;\n    return say(report('past', cutOf(from.minus({ days: 1 })), now, 'التقرير الكامل'));\n  }\n  if (q.period === 'day') return say(report('daily', previousCut('daily', now), now));\n  return say(report(q.period, previousCut(q.period, now), now));\n}\n\nconst op = 'TG-' + q.updateId;\nif (q.action === 'rate') {\n  const date = iso(when);\n  const s = daySales(date);\n  if (!s.pounds && !s.dollars) return say('❌ لا توجد مبيعات مسجلة يوم ' + date + '، ولم يُحفظ شيء.' + NL + 'لإدخال الإيراد مباشرة بالدولار: ايراد 700');\n  const usd = money(s.pounds / q.amount + s.dollars);\n  const saved = revenueOf(date);\n  const exp = expenses.filter((e) => iso(e.at) === date);\n  const spent = money(sum(exp.filter((e) => e.cur === 'دولار'), 'amount') + sum(exp.filter((e) => e.cur !== 'دولار'), 'amount') / q.amount);\n  const prev = revenue.filter((r) => r.rate && r.at.isValid && iso(r.at) !== date).sort((a, b) => b.at - a.at)[0];\n  const out = ['✅ <b>حساب يوم ' + date + '</b>', '', ...salesLines(s.list), '', 'المبيعات: ' + fmt(s.pounds) + ' باوند' + (s.dollars ? ' + ' + fmt(s.dollars) + ' دولار' : ''), '💱 1 دولار = ' + fmt(q.amount) + ' باوند', '💰 الإيراد: <b>' + fmt(usd) + ' دولار</b>'];\n  if (spent) out.push('💸 المصروفات: ' + fmt(spent) + ' دولار', '🟢 الصافي: <b>' + fmt(money(usd - spent)) + ' دولار</b>');\n  if (saved && saved.amount !== usd) out.push('', '✏️ بدلاً من ' + fmt(saved.amount) + ' دولار. لإرجاعه: ايراد ' + saved.amount + (q.date ? ' ' + when.toFormat('d/M') : ''));\n  if (prev && Math.abs(q.amount - prev.rate) / prev.rate > 0.3) out.push('', '⚠️ السعر بعيد من آخر سعر (' + fmt(prev.rate) + '). لو غلط أرسله من جديد.');\n  return say(out.join(NL), { route: 'revenue', revenue: { date, amount: usd, note: saved?.note || '', user: q.userName, rate: q.amount, pounds: s.pounds } });\n}\nif (q.action === 'revenue') {\n  const note = q.note;\n  const date = iso(when);\n  const saved = revenueOf(date);\n  if (saved && !boss) return say('⛔ إيراد يوم ' + date + ' مسجل: ' + fmt(saved.amount) + ' دولار. التعديل للمدير فقط.');\n  return say('✅ تم حفظ إيراد يوم ' + date + ': <b>' + fmt(q.amount) + ' دولار</b>' + (saved ? NL + '✏️ بدلاً من ' + fmt(saved.amount) + ' دولار' : ''), { route: 'revenue', revenue: { date, amount: q.amount, note: note || saved?.note || '', user: q.userName, rate: '', pounds: '' } });\n}\nif (q.action === 'expense') {\n  if (expenses.some((e) => e.op === op)) return [];\n  return say('✅ تم حفظ المصروف: ' + fmt(q.amount) + ' ' + q.currency + ' (' + esc(q.note) + ')' + (old ? NL + 'بتاريخ ' + iso(when) : ''), { route: 'expense', expense: { op, date: iso(when), amount: q.amount, currency: q.currency, note: q.note, user: q.userName } });\n}\n\n// تلغرام أعاد إرسال نفس الرسالة\nif (moves.some((m) => m.op === op || m.op.endsWith('|' + op))) return [];\nconst rowOf = (sku, o = {}) => { const it = items.get(sku); return { code: it?.['الكود'] ?? sku, name: it?.['الاسم'] ?? '', price: it?.['السعر'] ?? '', stock: balance(sku), updated: stamp, ...o }; };\nconst copies = (text) => managers.filter((u) => u.id !== q.userId).map((u) => ({ chatId: u.id, reply: '🔔 ' + esc(q.userName) + NL + text }));\nconst rateNote = () => (revenueOf(iso(when))?.rate ? NL + '⏳ سعر الصرف محدد من قبل. أعد إرساله لتحديث الإيراد.' : '');\n\nif (q.action === 'undo') {\n  const undone = new Set(moves.filter((m) => m.op.startsWith('UNDO-')).map((m) => m.op.slice(5).split('|')[0]));\n  const last = moves.filter((m) => m.op.startsWith('TG-') && !undone.has(m.op) && m.user === q.userName && m.at >= now.minus({ days: 1 }).startOf('day')).pop();\n  if (!last) return say('لا توجد لك عملية بضاعة قريبة يمكن إلغاؤها.');\n  const back = round(balance(last.sku) + (last.type === 'وارد' || last.type === 'تسوية' ? -last.qty : last.qty));\n  const text = '↩️ تم إلغاء ال' + last.type + ': ' + label(last.sku) + ' × ' + fmt(last.qty) + unit(last.sku) + (last.total ? ' = ' + fmt(last.total) + ' ' + esc(last.cur) : '') + NL + 'الرصيد الآن: ' + fmt(back) + unit(last.sku);\n  return say(text + (last.type === 'بيع' ? rateNote() : ''), { route: 'movement', notify: copies(text), movement: { op: 'UNDO-' + last.op + '|' + op, at: stamp, type: last.type, code: items.get(last.sku)?.['الكود'] ?? last.sku, qty: -last.qty, price: '', total: last.total ? -last.total : '', currency: last.total ? last.cur : '', user: q.userName }, item: rowOf(last.sku, { stock: back }) });\n}\n\nif (q.action === 'stock_check' && !q.sku) return say('📦 <b>الأصناف والرصيد المسجل</b>' + NL + [...items.keys()].map((s) => '• ' + label(s) + ': ' + fmt(balance(s)) + unit(s)).join(NL));\nconst sku = q.action === 'item_save' ? code(q.sku) : findItem(q.sku) ?? code(q.sku);\nconst item = items.get(sku);\nconst price = Number(item?.['السعر']) || 0;\nconst stock = balance(sku);\n\nif (q.action === 'item_save') {\n  const p = q.amount ?? (price || '');\n  return say('✅ تم حفظ الصنف: ' + esc(q.name) + ' (' + esc(sku) + ')' + NL + (p ? 'السعر: ' + fmt(p) + ' باوند' : 'السعر غير محدد بعد') + NL + 'الرصيد: ' + fmt(stock), { route: 'item', item: rowOf(sku, { name: q.name, price: p }) });\n}\nif (!item) return say('❌ الصنف \"' + esc(q.sku) + '\" غير موجود، ولم يُحفظ شيء.' + (items.size ? NL + 'الأصناف: ' + [...items.keys()].slice(0, 40).map(label).join('، ') : '') + NL + 'لإضافة صنف جديد: صنف|الكود|الاسم|السعر');\n// تحويل القطعة والدستة حسب وحدة الصنف\nconst itemUnit = String(item['الوحدة'] ?? '').trim();\nconst toItem = (n) => (q.unit === 'قطعة' && itemUnit === 'دستة' ? round(n / 12) : q.unit === 'دستة' && itemUnit === 'قطعة' ? n * 12 : n);\nif (q.action === 'stock_check') return say('📦 ' + label(sku) + NL + 'الرصيد: <b>' + fmt(stock) + unit(sku) + '</b>' + NL + 'السعر: ' + (price ? fmt(price) + ' باوند' : 'غير محدد'));\nif (q.action === 'price_update') return say('✅ سعر ' + label(sku) + ' أصبح ' + fmt(q.amount) + ' باوند' + (price ? ' (كان ' + fmt(price) + ')' : ''), { route: 'item', item: rowOf(sku, { price: q.amount }) });\n\nconst move = (type, qty, after, reply, o = {}, notify = []) => say(reply, { route: 'movement', notify, movement: { op, at: old ? when.toFormat('yyyy-MM-dd') + ' 12:00:00' : stamp, type, code: item['الكود'], qty, price: '', total: '', currency: '', user: q.userName, ...o }, item: rowOf(sku, { stock: after }) });\nif (q.action === 'count') {\n  const target = toItem(q.amount);\n  const diff = round(target - stock);\n  if (!diff) return say('✅ الجرد مطابق. رصيد ' + label(sku) + ': ' + fmt(stock) + unit(sku));\n  return move('تسوية', diff, target, '✅ تم ضبط رصيد ' + label(sku) + ' على ' + fmt(target) + unit(sku) + NL + 'كان ' + fmt(stock) + '، الفرق ' + fmt(diff));\n}\nif (q.action === 'sale') {\n  const qty = toItem(q.amount);\n  if (q.total === null && !price) return say('❓ بكم اتباعت؟ لم يُحفظ شيء. أرسلها مع المبلغ:' + NL + 'بيع ' + label(sku) + ' ' + q.amount + ' ب 30000');\n  const total = money(q.total === null ? qty * price : q.perUnit ? q.total * q.amount : q.total);\n  const cur = q.total === null ? 'باوند' : q.currency;\n  const after = round(stock - qty);\n  const said = fmt(q.amount) + ' ' + (q.unit || itemUnit);\n  const head = label(sku) + ' × ' + said.trim() + NL + 'المبلغ: <b>' + fmt(total) + ' ' + cur + '</b>' + (q.amount !== 1 ? ' (الواحدة ' + fmt(money(total / q.amount)) + ')' : '');\n  const s = daySales(iso(when));\n  const p = money(s.pounds + (cur === 'باوند' ? total : 0)), d = money(s.dollars + (cur === 'دولار' ? total : 0));\n  const tail = NL + '🧾 مبيعات ' + (old ? iso(when) : 'اليوم') + ': ' + [p ? fmt(p) + ' باوند' : '', d ? fmt(d) + ' دولار' : ''].filter(Boolean).join(' + ');\n  const left = NL + 'الرصيد الآن: ' + fmt(after) + unit(sku) + (after < 0 ? NL + '⚠️ الرصيد المسجل أقل من المباع. اضبطه بأمر: جرد ' + label(sku) + ' العدد' : '');\n  return move('بيع', qty, after, '✅ تم حفظ البيع: ' + head + left + tail + rateNote(), { price: money(total / qty), total, currency: cur }, copies('بيع: ' + head + tail));\n}\nconst isIn = q.action === 'stock_in';\nconst qty = toItem(q.amount);\nconst after = round(isIn ? stock + qty : stock - qty);\nconst type = isIn ? 'وارد' : 'صرف';\nreturn move(type, qty, after, '✅ تم حفظ ال' + type + ': ' + label(sku) + ' × ' + fmt(qty) + unit(sku) + (old ? NL + 'بتاريخ ' + iso(when) : '') + NL + 'الرصيد الآن: ' + fmt(after) + unit(sku) + (after < 0 ? NL + '⚠️ الرصيد المسجل أقل من المصروف. اضبطه بأمر الجرد.' : ''));\n"
+      },
+      "id": "3015fc13-20df-4c4c-8e6f-8cff40f4e704",
+      "name": "Build Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "الحركات"
+        },
+        "columns": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "رقم العملية",
+              "id": "رقم العملية",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "التاريخ",
+              "id": "التاريخ",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "النوع",
+              "id": "النوع",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "الكود",
+              "id": "الكود",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "الكمية",
+              "id": "الكمية",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "السعر",
+              "id": "السعر",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "الإجمالي",
+              "id": "الإجمالي",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "العملة",
+              "id": "العملة",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "المستخدم",
+              "id": "المستخدم",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "value": {
+            "الإجمالي": "={{ $json.movement.total }}",
+            "التاريخ": "={{ $json.movement.at }}",
+            "السعر": "={{ $json.movement.price }}",
+            "العملة": "={{ $json.movement.currency }}",
+            "الكمية": "={{ $json.movement.qty }}",
+            "الكود": "={{ $json.movement.code }}",
+            "المستخدم": "={{ $json.movement.user }}",
+            "النوع": "={{ $json.movement.type }}",
+            "رقم العملية": "={{ $json.movement.op }}"
+          }
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "143099a4-1c2d-48f5-b28b-bcf53aa1bcdc",
+      "name": "Save Movement",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1568,
+        0
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "الأصناف"
+        },
+        "columns": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [
+            "الكود"
+          ],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "الكود",
+              "id": "الكود",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "الاسم",
+              "id": "الاسم",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "السعر",
+              "id": "السعر",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "الرصيد",
+              "id": "الرصيد",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "آخر تحديث",
+              "id": "آخر تحديث",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "value": {
+            "آخر تحديث": "={{ $('Build Response').first().json.item.updated }}",
+            "الاسم": "={{ $('Build Response').first().json.item.name }}",
+            "الرصيد": "={{ $('Build Response').first().json.item.stock }}",
+            "السعر": "={{ $('Build Response').first().json.item.price }}",
+            "الكود": "={{ $('Build Response').first().json.item.code }}"
+          }
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "bd2ed332-2e3f-45e4-83e3-c355a39633a3",
+      "name": "Update Item Balance",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1792,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "الأصناف"
+        },
+        "columns": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [
+            "الكود"
+          ],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "الكود",
+              "id": "الكود",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "الاسم",
+              "id": "الاسم",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "السعر",
+              "id": "السعر",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "الرصيد",
+              "id": "الرصيد",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "آخر تحديث",
+              "id": "آخر تحديث",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "value": {
+            "آخر تحديث": "={{ $json.item.updated }}",
+            "الاسم": "={{ $json.item.name }}",
+            "الرصيد": "={{ $json.item.stock }}",
+            "السعر": "={{ $json.item.price }}",
+            "الكود": "={{ $json.item.code }}"
+          }
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "4c7a9d2e-2394-4477-9658-6305fe00baba",
+      "name": "Save Item",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1568,
+        208
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "المستخدمين"
+        },
+        "columns": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "رقم المستخدم",
+              "id": "رقم المستخدم",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "الاسم",
+              "id": "الاسم",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "الصلاحية",
+              "id": "الصلاحية",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "value": {
+            "الاسم": "={{ $json.user.name }}",
+            "الصلاحية": "={{ $json.user.role }}",
+            "رقم المستخدم": "={{ $json.user.id }}"
+          }
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "e6ae33d9-bc36-494f-8f34-bd6caf02dec3",
+      "name": "Save User",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1568,
+        400
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.reply ? $json.chatId : $('Build Response').first().json.chatId }}",
+        "text": "={{ $json.reply ? $json.reply : $('Build Response').first().json.reply }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "23ca7776-7188-4f80-a87b-687e3e58cf36",
+      "name": "Send Reply",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2048,
+        304
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Build Response').first().json.chatId }}",
+        "text": "⚠️ حصل خطأ في الكتابة على Google Sheets. راجع الشيت قبل إعادة إرسال الأمر.",
+        "additionalFields": {
+          "appendAttribution": false
+        }
+      },
+      "id": "bec24fa3-78b5-4519-9418-6e55835a210a",
+      "name": "Send Save Failed",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2048,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "الإيراد"
+        },
+        "options": {}
+      },
+      "id": "efc0b57f-98d4-48d4-afcf-4fca6aa9e9b9",
+      "name": "Read Revenue",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1008,
+        496
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "المصروفات"
+        },
+        "options": {}
+      },
+      "id": "d2e276bd-3261-47ba-b09d-343eef9b57de",
+      "name": "Read Expenses",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1200,
+        496
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "r1",
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "movement"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "movement"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "r2",
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "item"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "item"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "r3",
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "user"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "user"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "r4",
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "revenue"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "revenue"
+            },
+            {
+              "conditions": {
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "r5",
+                    "leftValue": "={{ $json.route }}",
+                    "operator": {
+                      "operation": "equals",
+                      "type": "string"
+                    },
+                    "rightValue": "expense"
+                  }
+                ],
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                }
+              },
+              "renameOutput": true,
+              "outputKey": "expense"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "reply only"
+        }
+      },
+      "id": "ebb9e9a9-b60c-4393-95f1-c2fe93c0db30",
+      "name": "Route Save",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1344,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "الإيراد"
+        },
+        "columns": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [
+            "التاريخ"
+          ],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "التاريخ",
+              "id": "التاريخ",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "المبلغ",
+              "id": "المبلغ",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "الملاحظات",
+              "id": "الملاحظات",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "المستخدم",
+              "id": "المستخدم",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "سعر الصرف",
+              "id": "سعر الصرف",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "المبيعات بالباوند",
+              "id": "المبيعات بالباوند",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "value": {
+            "التاريخ": "={{ $json.revenue.date }}",
+            "المبلغ": "={{ $json.revenue.amount }}",
+            "المبيعات بالباوند": "={{ $json.revenue.pounds }}",
+            "المستخدم": "={{ $json.revenue.user }}",
+            "الملاحظات": "={{ $json.revenue.note }}",
+            "سعر الصرف": "={{ $json.revenue.rate }}"
+          }
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "3a792e02-a4dc-4f88-9994-9b1c77dc1f39",
+      "name": "Save Revenue",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1568,
+        608
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "المصروفات"
+        },
+        "columns": {
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false,
+          "mappingMode": "defineBelow",
+          "matchingColumns": [],
+          "schema": [
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "رقم العملية",
+              "id": "رقم العملية",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "التاريخ",
+              "id": "التاريخ",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "المبلغ",
+              "id": "المبلغ",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "العملة",
+              "id": "العملة",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "البيان",
+              "id": "البيان",
+              "required": false,
+              "type": "string"
+            },
+            {
+              "canBeUsedToMatch": true,
+              "defaultMatch": false,
+              "display": true,
+              "displayName": "المستخدم",
+              "id": "المستخدم",
+              "required": false,
+              "type": "string"
+            }
+          ],
+          "value": {
+            "البيان": "={{ $json.expense.note }}",
+            "التاريخ": "={{ $json.expense.date }}",
+            "العملة": "={{ $json.expense.currency }}",
+            "المبلغ": "={{ $json.expense.amount }}",
+            "المستخدم": "={{ $json.expense.user }}",
+            "رقم العملية": "={{ $json.expense.op }}"
+          }
+        },
+        "options": {
+          "cellFormat": "RAW"
+        }
+      },
+      "id": "f112728c-4067-4425-9b6b-5dfb7607ff33",
+      "name": "Save Expense",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1568,
+        800
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "51ebf440-b4f4-4dfb-a05c-77efceeaeb6b",
+      "name": "Manager Copies",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1920,
+        -160
+      ],
+      "parameters": {
+        "jsCode": "// نسخة من كل عملية بيع للمديرين الآخرين\nreturn ($('Build Response').first().json.notify ?? []).map((n) => ({ json: n }));",
+        "language": "javaScript",
+        "mode": "runOnceForAllItems"
+      }
+    }
+  ],
+  "connections": {
+    "Telegram Incoming Message": {
+      "main": [
+        [
+          {
+            "node": "Parse Command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Command": {
+      "main": [
+        [
+          {
+            "node": "Read Users",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every Day 21:40": {
+      "main": [
+        [
+          {
+            "node": "Read Users",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Users": {
+      "main": [
+        [
+          {
+            "node": "Read Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Items": {
+      "main": [
+        [
+          {
+            "node": "Read Movements",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Movement": {
+      "main": [
+        [
+          {
+            "node": "Update Item Balance",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Save Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Item Balance": {
+      "main": [
+        [
+          {
+            "node": "Send Reply",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Manager Copies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Item": {
+      "main": [
+        [
+          {
+            "node": "Send Reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Save Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save User": {
+      "main": [
+        [
+          {
+            "node": "Send Reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Save Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Movements": {
+      "main": [
+        [
+          {
+            "node": "Read Revenue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Revenue": {
+      "main": [
+        [
+          {
+            "node": "Read Expenses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Expenses": {
+      "main": [
+        [
+          {
+            "node": "Build Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Response": {
+      "main": [
+        [
+          {
+            "node": "Route Save",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route Save": {
+      "main": [
+        [
+          {
+            "node": "Save Movement",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save Item",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save User",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save Revenue",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save Expense",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Revenue": {
+      "main": [
+        [
+          {
+            "node": "Send Reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Save Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Expense": {
+      "main": [
+        [
+          {
+            "node": "Send Reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Save Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manager Copies": {
+      "main": [
+        [
+          {
+            "node": "Send Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Africa/Khartoum",
+    "binaryMode": "separate"
+  },
+  "nodeGroups": [],
+  "pinData": {},
+  "active": false
+}
